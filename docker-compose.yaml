@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  openai-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fucto-api
+    ports:
+      - "127.0.0.1:8080:8000"
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./cookies.txt:/app/cookies.txt:ro
+      - ./chat_id.txt:/app/chat_id.txt
+    restart: unless-stopped
