@@ -1,7 +1,7 @@
 """
-OpenAI 格式兼容的 API 服务器
-提供标准的 /v1/chat/completions 接口,桥接到现有的 CTO.NEW AI 服务
-同时提供 Claude API 兼容的 /v1/messages 接口
+API Server tương thích với định dạng OpenAI và Claude
+Cung cấp interface chuẩn /v1/chat/completions, kết nối đến dịch vụ CTO.NEW AI
+Đồng thời cung cấp interface /v1/messages tương thích với Claude API
 """
 import asyncio
 import json
@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 
-# ========== 配置 ==========
+# ========== Cấu hình ==========
 COOKIES_FILE = Path(__file__).with_name("cookies.txt")
 _cookie_lock = threading.Lock()
 _cookie_pool: List[str] = []
@@ -60,7 +60,7 @@ def get_cookie() -> str:
         _cookie_index = (_cookie_index + 1) % len(_cookie_pool)
         return cookie
 
-# 模型映射:将 OpenAI 模型名称映射到 CTO.NEW 的 adapter
+# Ánh xạ model: Chuyển đổi tên model OpenAI sang adapter của CTO.NEW
 MODEL_MAPPING = {
     "gpt-5": "GPT5",
     "claude-sonnet-4-5": "ClaudeSonnet4_5",
@@ -145,9 +145,9 @@ class ClaudeMessagesResponse(BaseModel):
 app = FastAPI(title="OpenAI Compatible API", version="1.0.0")
 
 
-# ========== 辅助函数 ==========
+# ========== Hàm hỗ trợ ==========
 def get_clerk_info(cookie: str):
-    """获取 Clerk 会话信息"""
+    """Lấy thông tin phiên Clerk"""
     url = "https://clerk.cto.new/v1/me/organization_memberships"
     params = {
         "paginated": "true",
@@ -173,7 +173,7 @@ def get_clerk_info(cookie: str):
 
 
 def get_jwt_from_clerk(session_id: str, cookie: str) -> str:
-    """刷新 JWT"""
+    """Làm mới JWT"""
     url = (
         f"https://clerk.cto.new/v1/client/sessions/{session_id}/tokens"
         "?__clerk_api_version=2025-04-10&_clerk_js_version=5.101.1"
@@ -191,7 +191,7 @@ def get_jwt_from_clerk(session_id: str, cookie: str) -> str:
 
 
 def create_chat(jwt: str, prompt: str, adapter: str) -> str:
-    """创建新的聊天会话"""
+    """Tạo phiên chat mới"""
     chat_id = str(uuid.uuid4())
     url = "https://api.enginelabs.ai/engine-agent/chat"
     headers = {
@@ -214,7 +214,7 @@ def create_chat(jwt: str, prompt: str, adapter: str) -> str:
 
 
 async def get_ai_response(chat_id: str, ws_user_token: str) -> str:
-    """从 WebSocket 获取完整的 AI 响应"""
+    """Lấy phản hồi AI đầy đủ từ WebSocket"""
     ws_url = (
         f"wss://api.enginelabs.ai/engine-agent/chat-histories/{chat_id}"
         f"/buffer/stream?token={ws_user_token}"
@@ -244,7 +244,7 @@ async def get_ai_response(chat_id: str, ws_user_token: str) -> str:
 
 
 async def stream_ai_response(chat_id: str, ws_user_token: str):
-    """流式输出 AI 响应"""
+    """Stream phản hồi AI theo định dạng OpenAI"""
     ws_url = (
         f"wss://api.enginelabs.ai/engine-agent/chat-histories/{chat_id}"
         f"/buffer/stream?token={ws_user_token}"
@@ -263,7 +263,7 @@ async def stream_ai_response(chat_id: str, ws_user_token: str):
                     if inner.get("type") == "chat":
                         content = inner.get("chat", {}).get("content", "")
                         if content:
-                            # OpenAI 流式格式
+                            # Định dạng streaming OpenAI
                             chunk = {
                                 "id": f"chatcmpl-{chat_id}",
                                 "object": "chat.completion.chunk",
@@ -280,7 +280,7 @@ async def stream_ai_response(chat_id: str, ws_user_token: str):
                     continue
 
             elif data.get("type") == "state" and not data["state"].get("inProgress"):
-                # 发送结束标记
+                # Gửi dấu kết thúc
                 final_chunk = {
                     "id": f"chatcmpl-{chat_id}",
                     "object": "chat.completion.chunk",
@@ -300,7 +300,7 @@ async def stream_ai_response(chat_id: str, ws_user_token: str):
 # ========== API Routes ==========
 @app.get("/")
 async def root():
-    """根路径"""
+    """Đường dẫn gốc"""
     return {
         "message": "OpenAI & Claude Compatible API Server",
         "endpoints": {
@@ -313,7 +313,7 @@ async def root():
 
 @app.get("/v1/models")
 async def list_models():
-    """列出可用模型"""
+    """Liệt kê các model có sẵn"""
     return {
         "object": "list",
         "data": [
@@ -331,36 +331,36 @@ async def list_models():
 @app.post("/v1/chat/completions")
 async def chat_completions(request: ChatCompletionRequest):
     """
-    OpenAI 兼容的聊天完成接口
-    支持流式和非流式响应
+    Interface chat completion tương thích OpenAI
+    Hỗ trợ cả streaming và non-streaming
     """
     try:
         cookie = get_cookie()
-        # 获取认证信息
+        # Lấy thông tin xác thực
         session_id, ws_user_token = get_clerk_info(cookie)
         jwt = get_jwt_from_clerk(session_id, cookie)
 
-        # 确定使用的 adapter
+        # Xác định adapter sử dụng
         adapter = MODEL_MAPPING.get(request.model, DEFAULT_ADAPTER)
 
-        # 提取最后一条用户消息作为 prompt
+        # Trích xuất tin nhắn cuối cùng của user làm prompt
         user_messages = [msg for msg in request.messages if msg.role == "user"]
         if not user_messages:
             raise HTTPException(status_code=400, detail="No user message found")
 
         prompt = user_messages[-1].content
 
-        # 创建聊天会话
+        # Tạo phiên chat
         chat_id = create_chat(jwt, prompt, adapter)
 
-        # 流式响应
+        # Phản hồi streaming
         if request.stream:
             return StreamingResponse(
                 stream_ai_response(chat_id, ws_user_token),
                 media_type="text/event-stream"
             )
 
-        # 非流式响应
+        # Phản hồi non-streaming
         response_content = await get_ai_response(chat_id, ws_user_token)
 
         return ChatCompletionResponse(
@@ -375,7 +375,7 @@ async def chat_completions(request: ChatCompletionRequest):
                 )
             ],
             usage=Usage(
-                prompt_tokens=len(prompt) // 4,  # 粗略估算
+                prompt_tokens=len(prompt) // 4,  # Ước tính sơ bộ
                 completion_tokens=len(response_content) // 4,
                 total_tokens=(len(prompt) + len(response_content)) // 4
             )
@@ -386,13 +386,13 @@ async def chat_completions(request: ChatCompletionRequest):
 
 
 async def stream_claude_format(chat_id: str, ws_user_token: str, model: str):
-    """流式输出 Claude API 格式响应"""
+    """Stream phản hồi theo định dạng Claude API"""
     ws_url = (
         f"wss://api.enginelabs.ai/engine-agent/chat-histories/{chat_id}"
         f"/buffer/stream?token={ws_user_token}"
     )
 
-    # 发送初始事件
+    # Gửi event khởi tạo
     message_id = f"msg_{uuid.uuid4().hex}"
     
     # message_start event
@@ -436,48 +436,69 @@ async def stream_claude_format(chat_id: str, ws_user_token: str, model: str):
                 break
 
 
+@app.get("/v1/messages")
+async def claude_messages_info():
+    """
+    Thông tin về endpoint Claude Messages API
+    """
+    return {
+        "endpoint": "/v1/messages",
+        "method": "POST",
+        "description": "Claude API compatible messages endpoint",
+        "supported_models": list(MODEL_MAPPING.keys()),
+        "example": {
+            "model": "claude-sonnet-4-5",
+            "messages": [
+                {"role": "user", "content": "Hello!"}
+            ],
+            "max_tokens": 4096,
+            "stream": False
+        }
+    }
+
+
 @app.post("/v1/messages")
 async def claude_messages(request: ClaudeMessagesRequest):
     """
-    Claude API 兼容的消息接口
-    支持流式和非流式响应
+    Interface messages tương thích Claude API
+    Hỗ trợ cả streaming và non-streaming
     """
     try:
         cookie = get_cookie()
-        # 获取认证信息
+        # Lấy thông tin xác thực
         session_id, ws_user_token = get_clerk_info(cookie)
         jwt = get_jwt_from_clerk(session_id, cookie)
 
-        # 确定使用的 adapter
+        # Xác định adapter sử dụng
         adapter = MODEL_MAPPING.get(request.model, DEFAULT_ADAPTER)
 
-        # 提取最后一条用户消息作为 prompt
+        # Trích xuất tin nhắn cuối cùng của user làm prompt
         user_messages = [msg for msg in request.messages if msg.role == "user"]
         if not user_messages:
             raise HTTPException(status_code=400, detail="No user message found")
 
-        # 处理 content (可能是 string 或 list)
+        # Xử lý content (có thể là string hoặc list)
         last_msg = user_messages[-1]
         if isinstance(last_msg.content, str):
             prompt = last_msg.content
         elif isinstance(last_msg.content, list):
-            # 提取 text 类型的 content
+            # Trích xuất content kiểu text
             text_parts = [block.get("text", "") for block in last_msg.content if block.get("type") == "text"]
             prompt = " ".join(text_parts)
         else:
             prompt = str(last_msg.content)
 
-        # 创建聊天会话
+        # Tạo phiên chat
         chat_id = create_chat(jwt, prompt, adapter)
 
-        # 流式响应
+        # Phản hồi streaming
         if request.stream:
             return StreamingResponse(
                 stream_claude_format(chat_id, ws_user_token, request.model),
                 media_type="text/event-stream"
             )
 
-        # 非流式响应
+        # Phản hồi non-streaming
         response_content = await get_ai_response(chat_id, ws_user_token)
 
         return ClaudeMessagesResponse(
